@@ -106,6 +106,7 @@ export default function VideoPlayer({ videoId, lessonId, startAt = 0, onProgress
   // position before loadedmetadata restores it. startAt is used only once.
   const playback = useRef({ position: Math.max(0, startAt), paused: true, rate: 1, muted: false, volume: 1 });
   const restoring = useRef(true);
+  const restoreAttempts = useRef(0);
   const renewStream = useRef(null);
   const [stream, setStream] = useState(null);
   const src = stream?.url;
@@ -228,6 +229,7 @@ export default function VideoPlayer({ videoId, lessonId, startAt = 0, onProgress
         }
         if (document.hidden) playback.current.paused = true;
         restoring.current = true;
+        restoreAttempts.current = 0;
         setWaiting(true);
         setMediaError(false);
         setStream(fresh);
@@ -422,9 +424,32 @@ export default function VideoPlayer({ videoId, lessonId, startAt = 0, onProgress
     }
   }, [heartbeat, videoId]);
 
+  const restoreTarget = (video) => {
+    const raw = Math.max(0, playback.current.position);
+    return Number.isFinite(video.duration) ? Math.min(raw, video.duration) : raw;
+  };
+
   const completeRestore = (video) => {
     if (!restoring.current || video.readyState < 1 || video.seeking) return;
+    const target = restoreTarget(video);
+    // WebKit/iOS Safari can ignore or defer currentTime assignment at
+    // HAVE_METADATA (readyState === 1) before the initial frame/seekable range
+    // settles, leaving currentTime at 0 with seeking === false. Wait until
+    // readyState >= 2 and re-apply the seek rather than overwriting position = 0.
+    if (target > 1.5 && Math.abs(video.currentTime - target) > 1.5) {
+      if (video.readyState < 2) return;
+      if (restoreAttempts.current < 3) {
+        restoreAttempts.current += 1;
+        try {
+          video.currentTime = target;
+          if (video.seeking || Math.abs(video.currentTime - target) > 1.5) return;
+        } catch {
+          return;
+        }
+      }
+    }
     restoring.current = false;
+    restoreAttempts.current = 0;
     playback.current.position = video.currentTime;
     lastPos.current = video.currentTime;
     setCurrent(video.currentTime);
@@ -449,14 +474,13 @@ export default function VideoPlayer({ videoId, lessonId, startAt = 0, onProgress
     const video = event.currentTarget;
     const saved = playback.current;
     restoring.current = true;
+    restoreAttempts.current = 0;
     setDuration(Number.isFinite(video.duration) ? video.duration : 0);
     try {
       video.playbackRate = saved.rate;
       video.muted = saved.muted;
       video.volume = saved.volume;
-      const position = Number.isFinite(video.duration)
-        ? Math.min(saved.position, video.duration) : saved.position;
-      video.currentTime = Math.max(0, position);
+      video.currentTime = restoreTarget(video);
       lastPos.current = video.currentTime;
       setCurrent(video.currentTime);
       completeRestore(video);
@@ -483,8 +507,19 @@ export default function VideoPlayer({ videoId, lessonId, startAt = 0, onProgress
   const onTimeUpdate = () => {
     const video = videoRef.current;
     if (!video || video.readyState === 0 || video.seeking) return;
-    if (restoring.current && !video.paused && video.readyState >= 2) {
-      restoring.current = false;
+    if (restoring.current) {
+      const target = restoreTarget(video);
+      if (target > 1.5 && Math.abs(video.currentTime - target) > 1.5) {
+        if (video.readyState >= 2 && restoreAttempts.current < 3) {
+          restoreAttempts.current += 1;
+          try { video.currentTime = target; } catch { /* wait for seeked/canplay */ }
+        }
+        return;
+      }
+      if (!video.paused && video.readyState >= 2) {
+        restoring.current = false;
+        restoreAttempts.current = 0;
+      }
     }
     if (restoring.current) return;
     const position = video.currentTime;
@@ -615,7 +650,8 @@ export default function VideoPlayer({ videoId, lessonId, startAt = 0, onProgress
         onClick={revealBar}
         onTimeUpdate={onTimeUpdate}
         onLoadedMetadata={onLoadedMetadata}
-        onEmptied={() => { restoring.current = true; setWaiting(true); }}
+        onLoadedData={(e) => completeRestore(e.currentTarget)}
+        onEmptied={() => { restoring.current = true; restoreAttempts.current = 0; setWaiting(true); }}
         onDurationChange={(e) => setDuration(Number.isFinite(e.target.duration) ? e.target.duration : 0)}
         onSeeked={(e) => {
           const video = e.currentTarget;

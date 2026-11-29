@@ -501,3 +501,34 @@ browserTest('an autoplay rejection after renewal clears any buffering overlay', 
   await page.getByRole('button', { name: 'video.play', exact: true }).waitFor();
   assert.equal(await page.getByRole('status').count(), 0);
 });
+
+browserTest('deferred seek when WebKit ignores currentTime at HAVE_METADATA preserves playback position', async (t) => {
+  const { page, state } = await openPlayer(t, { startAt: 7, customControls: true });
+  await positionPlayer(page, { paused: false, position: 12, rate: 1 });
+  const progressIndex = state.progress.length;
+  // Simulate WebKit ignoring currentTime assignment while readyState === 1 during metadata load
+  await page.locator('video').evaluate((video) => {
+    const proto = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    let ignoreMetadataSeek = true;
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get() { return proto.get.call(this); },
+      set(val) {
+        if (ignoreMetadataSeek && this.readyState < 2 && val > 1) {
+          // Ignore the first loadedmetadata seek so currentTime stays 0 and seeking stays false
+          ignoreMetadataSeek = false;
+          return;
+        }
+        proto.set.call(this, val);
+      },
+    });
+  });
+  await fireRenewal(page);
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return !video.paused && !video.seeking && video.currentTime >= 11.5;
+  });
+  const after = await snapshot(page);
+  assert.ok(after.position >= 11.5, `Expected video to restore to >= 11.5s, got ${after.position}`);
+  assertNoResetProgress(state, progressIndex);
+});

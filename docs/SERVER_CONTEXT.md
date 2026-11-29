@@ -91,3 +91,16 @@
   - Signature verified with `apksigner` against official upload certificate `09340f795faa304bb7503055ba9ec8356814986df3ef9ca07f21ccab72ecdf71`.
   - Secret scan (`node scripts/scan-apk-secrets.mjs`) verified zero server secrets in the APK.
   - Manifest badging verified `versionCode='13'` and `versionName='1.0.10'`. Release documentation recorded in `docs/releases/1.0.10.md`.
+
+## November 29, 2026, 22:09 (Asia/Amman) · WebKit deferred-seek position restoration fix
+
+- Production investigation of student `ramaali` (`6af9cdf447a4d67ede3d9e2c`) showed two factors behind videos resetting to `0:00` during playback:
+  1. Device records showed `ramaali` (along with 59 active `ios` devices and 30 `android` devices) is still running `appVersion: "1.0.0"` (`capacitor://localhost/`, zero `index.html` / `/assets/*.js` fetches in Nginx), which still contains the pre-Nov-19 stream renewal reset bug every 4 minutes.
+  2. In the updated `client/src/components/VideoPlayer.jsx`, `onLoadedMetadata` called `completeRestore(video)` synchronously at `readyState === 1`, and `onTimeUpdate` cleared `restoring.current` whenever `!video.paused && video.readyState >= 2`. On WebKit/iOS Safari, assigning `currentTime` at `HAVE_METADATA` (`readyState === 1`) before the first frame/seekable range settles can leave `currentTime === 0` with `seeking === false`, causing `completeRestore` to overwrite `playback.current.position` with `0` and resume from `0:00`.
+- Fix in `client/src/components/VideoPlayer.jsx`:
+  - Added `restoreTarget(video)` and `restoreAttempts` ref; guarded `completeRestore(video)` and `onTimeUpdate` so `restoring.current` is never cleared and `playback.current.position` is never overwritten with `0` while `target > 1.5` and `Math.abs(video.currentTime - target) > 1.5`.
+  - Waits for `readyState >= 2` (`onLoadedData` / `onCanPlay`) to re-apply the seek if WebKit ignored the `loadedmetadata` seek.
+- Verification:
+  - Client ESLint passed cleanly (0 errors/warnings); all 20 tests in `client/tests/video-player.browser.test.mjs` passed, including a new regression test simulating WebKit ignoring `currentTime` at `HAVE_METADATA`.
+  - Production build (`vite build`) completed in 2.81s; synced iOS assets (`npx cap sync ios`); deployed `/opt/lms/client/dist` atomically under `/root/lms-releases/20261129-webkit-restore-seek/` (entry SHA-256 `fa00ffc52b553c3170fba5332f72258fb42ec499ba4b7b0bac4b983b81c3939e`).
+  - `lms-api`, `mongod`, `nginx` active; health check and public HTTPS `https://students-alahliyaa.com/` returned 200 OK. Installed native `1.0.0` apps still require an app update to receive website/player changes.
