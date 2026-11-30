@@ -58,7 +58,12 @@ const login = asyncHandler(async (req, res) => {
 
 const refresh = asyncHandler(async (req, res) => {
   const token = req.cookies?.[REFRESH_COOKIE] || (isNativeClient(req) ? req.body?.refreshToken : undefined);
-  const result = await AuthService.refresh(token, { ip: clientIp(req), deviceId: req.headers['x-device-id'] });
+  const result = await AuthService.refresh(token, {
+    ip: clientIp(req),
+    deviceId: req.headers['x-device-id'],
+    platform: req.headers['x-client-platform'] ? DeviceService.normalizePlatform(req.headers['x-client-platform']) : undefined,
+    appVersion: String(req.headers['x-app-version'] || '').slice(0, 40),
+  });
   res.cookie(REFRESH_COOKIE, result.refreshToken, cookieOptions(result.rememberMe));
   res.json(authBody(req, result));
 });

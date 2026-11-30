@@ -10,6 +10,7 @@ const { getSettings } = require('../../config/settingsCache');
 const { isMultiDeviceUser } = require('../../core/permissions');
 const { REMEMBERED_SESSION_DAYS } = require('../../config/constants');
 const User = require('../../models/User');
+const Device = require('../../models/Device');
 const Session = require('../../models/Session');
 const LoginHistory = require('../../models/LoginHistory');
 const DeviceService = require('./device.service');
@@ -153,7 +154,7 @@ class AuthService {
    * Refresh-token rotation with reuse detection: a refresh token may be used
    * exactly once. Reuse of a rotated token kills the session.
    */
-  static async refresh(refreshToken, { ip, deviceId } = {}) {
+  static async refresh(refreshToken, { ip, deviceId, platform, appVersion } = {}) {
     if (!refreshToken) throw ApiError.unauthorized('Refresh token required', 'NO_REFRESH');
 
     let decoded;
@@ -204,9 +205,28 @@ class AuthService {
     }
 
     const tokens = AuthService.signTokens(user, session._id, session.rememberMe);
+    const now = new Date();
     session.refreshTokenHash = sha256(tokens.refreshToken);
-    session.lastActivityAt = new Date();
-    await session.save();
+    session.lastActivityAt = now;
+    if (platform) session.platform = platform;
+
+    const updates = [session.save()];
+    if (session.device) {
+      updates.push(
+        Device.updateOne(
+          { _id: session.device, status: 'active' },
+          {
+            $set: {
+              lastSeenAt: now,
+              ...(ip && { lastIp: ip }),
+              ...(appVersion && { appVersion }),
+              ...(platform && { platform }),
+            },
+          }
+        )
+      );
+    }
+    await Promise.all(updates);
 
     return { user: user.toPublicJSON(), rememberMe: !!session.rememberMe, ...tokens };
   }

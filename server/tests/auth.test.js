@@ -269,3 +269,44 @@ test('the idle sweep leaves a remembered session alone and still closes an untic
   const gone = await api('GET', '/auth/me', { token: forgotten.data.accessToken, deviceId: 'dev-signout-001' });
   assert.equal(gone.status, 401, 'an unticked idle session must be over');
 });
+
+test('refresh updates device appVersion and lastSeenAt when client headers change', async () => {
+  const User = require('../src/models/User');
+  const Device = require('../src/models/Device');
+
+  const freshAdmin = await app.loginAs(CREDENTIALS.admin.username, CREDENTIALS.admin.password, { deviceId: 'dev-admin' });
+  await app.createUser(freshAdmin.token, { name: 'Updater', username: 'updater', password: 'Learn@1234', role: 'student' }, 'dev-admin');
+  const loginRes = await api('POST', '/auth/login', {
+    deviceId: 'dev-updater-01',
+    platform: 'android',
+    headers: { 'x-app-version': '1.0.9' },
+    body: { username: 'updater', password: 'Learn@1234', deviceId: 'dev-updater-01', rememberMe: true },
+  });
+  assert.equal(loginRes.status, 200);
+
+  const user = await User.findOne({ username: 'updater' });
+  let device = await Device.findOne({ user: user._id, status: 'active' });
+  assert.equal(device.appVersion, '1.0.9');
+
+  const refreshed = await api('POST', '/auth/refresh', {
+    deviceId: 'dev-updater-01',
+    platform: 'android',
+    headers: { 'x-app-version': '1.0.10' },
+    body: { refreshToken: loginRes.data.refreshToken },
+  });
+  assert.equal(refreshed.status, 200);
+
+  device = await Device.findOne({ user: user._id, status: 'active' });
+  assert.equal(device.appVersion, '1.0.10', 'refresh should record the updated x-app-version');
+
+  // Refresh without x-app-version must preserve the recorded version instead of clearing it.
+  const refreshedNoHeader = await api('POST', '/auth/refresh', {
+    deviceId: 'dev-updater-01',
+    platform: 'android',
+    body: { refreshToken: refreshed.data.refreshToken },
+  });
+  assert.equal(refreshedNoHeader.status, 200);
+
+  device = await Device.findOne({ user: user._id, status: 'active' });
+  assert.equal(device.appVersion, '1.0.10');
+});
