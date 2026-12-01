@@ -206,11 +206,11 @@ class EnrollmentService {
   }
 
   static async removeStudent(courseId, studentId, actorId, ip) {
-    const enrollment = await Enrollment.findOne({ course: courseId, student: studentId, status: { $in: ['active', 'completed'] } });
+    const enrollment = await Enrollment.findOne({ course: courseId, student: studentId, status: { $in: ['active', 'completed', 'expired'] } });
     if (!enrollment) throw ApiError.notFound('Active enrollment not found');
     enrollment.status = 'removed';
     await enrollment.save();
-    await Course.updateOne({ _id: courseId }, { $inc: { enrollmentCount: -1 } });
+    await Course.updateOne({ _id: courseId, enrollmentCount: { $gt: 0 } }, { $inc: { enrollmentCount: -1 } });
     await audit({ user: actorId, action: 'UNENROLLED', targetUser: studentId, course: courseId, ip });
   }
 
@@ -218,7 +218,11 @@ class EnrollmentService {
     const enrollment = await Enrollment.findOne({ course: courseId, student: studentId });
     if (!enrollment) throw ApiError.notFound('Enrollment not found');
     enrollment.expiresAt = expiresAt;
-    if (expiresAt && expiresAt < new Date()) enrollment.status = 'expired';
+    if (expiresAt && expiresAt < new Date()) {
+      enrollment.status = 'expired';
+    } else if (enrollment.status === 'expired') {
+      enrollment.status = enrollment.completedAt ? 'completed' : 'active';
+    }
     await enrollment.save();
     await audit({ user: actorId, action: 'ENROLLMENT_EXPIRED', targetUser: studentId, course: courseId, ip, meta: { expiresAt } });
     return enrollment;
@@ -227,25 +231,54 @@ class EnrollmentService {
   /**
    * The course roster.
    *
+   * Includes expired enrollments so staff can still count every student who
+   * joined and admins can still see the money recorded next to each name.
    * `canSeePayments` comes from the caller's permission, not from a query
    * parameter, and decides whether the money columns are read at all. A teacher
    * still gets each student's package — they need to know who is with them for
    * the midterm and who for the whole course.
    */
   static async listStudents(courseId, { page, limit, search }, { canSeePayments = false } = {}) {
-    const filter = { course: courseId, status: { $in: ['active', 'completed'] } };
-    const result = await paginatedQuery(Enrollment, filter, {
-      page, limit,
-      populate: { path: 'student', select: 'name username email lastLoginAt status' },
-      sort: { createdAt: -1 },
-      ...(canSeePayments ? {} : { select: WITHOUT_PAYMENT }),
-    });
+    const now = new Date();
+    const filter = { course: courseId, status: { $in: ['active', 'completed', 'expired'] } };
+    const [result, breakdown] = await Promise.all([
+      paginatedQuery(Enrollment, filter, {
+        page, limit,
+        populate: { path: 'student', select: 'name username email lastLoginAt status' },
+        sort: { createdAt: -1 },
+        ...(canSeePayments ? {} : { select: WITHOUT_PAYMENT }),
+      }),
+      Enrollment.aggregate([
+        { $match: { course: courseId, status: { $in: ['active', 'completed', 'expired'] } } },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            expired: {
+              $sum: {
+                $cond: [
+                  { $or: [{ $eq: ['$status', 'expired'] }, { $and: [{ $ne: ['$expiresAt', null] }, { $lt: ['$expiresAt', now] }] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ]),
+    ]);
     if (search) {
       const q = search.toLowerCase();
       result.items = result.items.filter(
         (e) => e.student && (e.student.name?.toLowerCase().includes(q) || e.student.username?.includes(q))
       );
     }
+    const counts = breakdown[0] || { total: 0, expired: 0 };
+    result.summary = {
+      total: counts.total,
+      expired: counts.expired,
+      active: Math.max(0, counts.total - counts.expired),
+    };
     return result;
   }
 

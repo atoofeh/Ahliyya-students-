@@ -188,3 +188,52 @@ test('removing a student keeps their payment in the figures', async () => {
   assert.equal(revenue.totals.collected, 235, 'money already taken must not disappear from the books');
   assert.equal(revenue.totals.students, 4, 'but a removed student stops counting towards the head count');
 });
+
+test('expired students stay on the roster with counts and preserved payment', async () => {
+  const beforeAdmin = (await as(admin, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  const pamBefore = beforeAdmin.items.find((e) => e.student?.username === 'pam');
+  assert.ok(pamBefore, 'pam should be in the roster');
+  assert.equal(beforeAdmin.summary.expired, 0);
+
+  const pastDate = new Date(Date.now() - 86_400_000).toISOString();
+  const exp = await as(admin, 'POST', `/enrollments/courses/${courseId}/students/${pamBefore.student._id}/expire`, { expiresAt: pastDate });
+  assert.equal(exp.status, 200);
+  assert.equal(exp.data.status, 'expired');
+
+  const afterAdmin = (await as(admin, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  assert.deepEqual(afterAdmin.summary, {
+    total: beforeAdmin.summary.total,
+    active: beforeAdmin.summary.total - 1,
+    expired: 1,
+  });
+  const pamAfterAdmin = afterAdmin.items.find((e) => e.student?.username === 'pam');
+  assert.equal(pamAfterAdmin.status, 'expired');
+  assert.equal(pamAfterAdmin.amountPaid, pamBefore.amountPaid, 'expired student retains recorded payment');
+
+  const afterTeacher = (await as(ada, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  assert.equal(afterTeacher.summary.expired, 1);
+  const pamAfterTeacher = afterTeacher.items.find((e) => e.student?.username === 'pam');
+  assert.equal(pamAfterTeacher.status, 'expired');
+  assert.equal(pamAfterTeacher.amountPaid, undefined, 'teacher still must not see money on expired students');
+
+  const restore = await as(admin, 'POST', `/enrollments/courses/${courseId}/students/${pamBefore.student._id}/expire`, { expiresAt: null });
+  assert.equal(restore.status, 200);
+  assert.equal(restore.data.status, 'active');
+
+  const restoredAdmin = (await as(admin, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  assert.deepEqual(restoredAdmin.summary, {
+    total: beforeAdmin.summary.total,
+    active: beforeAdmin.summary.total,
+    expired: 0,
+  });
+});
+
+test('an expired student can still be removed from the roster', async () => {
+  const pete = await rowFor(admin, 'pete');
+  const pastDate = new Date(Date.now() - 86_400_000).toISOString();
+  assert.equal((await as(admin, 'POST', `/enrollments/courses/${courseId}/students/${pete.student._id}/expire`, { expiresAt: pastDate })).status, 200);
+  assert.equal((await as(admin, 'DELETE', `/enrollments/courses/${courseId}/students/${pete.student._id}`)).status, 200);
+
+  const afterRemoval = await rowFor(admin, 'pete');
+  assert.equal(afterRemoval, undefined);
+});

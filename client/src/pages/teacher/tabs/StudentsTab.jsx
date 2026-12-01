@@ -106,7 +106,18 @@ export default function StudentsTab({ courseId, currency = DEFAULT_CURRENCY }) {
     <div className={staff ? 'grid min-w-0 gap-5 xl:grid-cols-[1fr_360px]' : 'min-w-0 space-y-4'}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-semibold text-surface-800 dark:text-surface-100">{t('stu.enrolled')}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold text-surface-800 dark:text-surface-100">{t('stu.enrolled')}</h3>
+            {students?.summary && (
+              <span className="text-xs font-medium text-surface-500 dark:text-surface-400">
+                {t('stu.rosterCounts', {
+                  total: students.summary.total ?? students.items.length,
+                  active: students.summary.active ?? students.items.length,
+                  expired: students.summary.expired ?? 0,
+                })}
+              </span>
+            )}
+          </div>
           {staff && <Button variant="outline" onClick={() => setEnrolModal(true)}><UserPlus size={15} /> {t('stu.enrolAStudent')}</Button>}
         </div>
         {!students ? <Spinner /> : students.items.length === 0 ? (
@@ -120,11 +131,15 @@ export default function StudentsTab({ courseId, currency = DEFAULT_CURRENCY }) {
           <Card className="divide-y divide-surface-100 dark:divide-surface-700">
             {students.items.map((e) => {
               const pkg = packageOf(e.package);
+              const isExpired = e.status === 'expired' || Boolean(e.expiresAt && new Date(e.expiresAt) < new Date());
               return (
                 <div key={e._id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-surface-800 dark:text-surface-100">
-                      {e.student?.name} <span className="text-xs text-surface-400">@{e.student?.username}</span>
+                      <span className={isExpired ? 'line-through text-surface-400 dark:text-surface-500' : ''}>
+                        {e.student?.name}
+                      </span>{' '}
+                      <span className="text-xs text-surface-400">@{e.student?.username}</span>
                     </p>
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <Badge color={pkg.color}>{t(pkg.key)}</Badge>
@@ -134,8 +149,13 @@ export default function StudentsTab({ courseId, currency = DEFAULT_CURRENCY }) {
                         <span className="block w-28"><ProgressBar value={e.progressPercent} /></span>
                         <span className="text-xs tabular-nums text-surface-400">{e.progressPercent}%</span>
                       </span>
-                      {e.status === 'completed' && <Badge color="green">{t('stu.completed')}</Badge>}
-                      {e.expiresAt && <Badge color="amber">{t('stu.expiresOn', { date: new Date(e.expiresAt).toLocaleDateString() })}</Badge>}
+                      {e.status === 'completed' && !isExpired && <Badge color="green">{t('stu.completed')}</Badge>}
+                      {isExpired && !e.expiresAt && <Badge color="red">{t('stu.expired')}</Badge>}
+                      {e.expiresAt && (
+                        <Badge color={isExpired ? 'red' : 'amber'}>
+                          {t(isExpired ? 'stu.expiredOn' : 'stu.expiresOn', { date: new Date(e.expiresAt).toLocaleDateString() })}
+                        </Badge>
+                      )}
                       {/* Only administrators are sent an amount at all. */}
                       {e.amountPaid !== undefined && (
                         <span className={`text-xs font-semibold ${e.amountPaid > 0 ? 'text-surface-600 dark:text-surface-300' : 'text-amber-600 dark:text-amber-400'}`}>
