@@ -83,19 +83,21 @@ export default function StudentsTab({ courseId, currency = DEFAULT_CURRENCY }) {
       package: payForm.package,
       amountPaid: Number(payForm.amountPaid) || 0,
       paymentNote: payForm.paymentNote.trim(),
-    });
+    }, { params: { enrollmentId: payModal._id } });
     setPayModal(null);
   }, t('stu.paymentUpdated'));
 
-  const remove = async (studentId) => {
+  const remove = async (enrollment) => {
     if (!(await confirm(t('stu.confirmRemove')))) return;
-    return run(() => api.delete(`/enrollments/courses/${courseId}/students/${studentId}`));
+    return run(() => api.delete(`/enrollments/courses/${courseId}/students/${enrollment.student._id}`, {
+      params: { enrollmentId: enrollment._id },
+    }));
   };
 
   const setExpiry = () => run(async () => {
     await api.post(`/enrollments/courses/${courseId}/students/${expireModal.student._id}/expire`, {
       expiresAt: expireDate ? new Date(expireDate) : null,
-    });
+    }, { params: { enrollmentId: expireModal._id } });
     setExpireModal(null);
   }, t('stu.expiryUpdated'));
 
@@ -173,7 +175,7 @@ export default function StudentsTab({ courseId, currency = DEFAULT_CURRENCY }) {
                     onClick={() => { setExpireModal(e); setExpireDate(e.expiresAt ? e.expiresAt.slice(0, 10) : ''); }}>
                     <CalendarClock size={14} />
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => remove(e.student._id)} aria-label={t('stu.removeName', { name: e.student?.name || '' })}>
+                  <Button size="sm" variant="ghost" onClick={() => remove(e)} aria-label={t('stu.removeName', { name: e.student?.name || '' })}>
                     <UserMinus size={14} className="text-rose-400" />
                   </Button>
                 </div>

@@ -237,3 +237,78 @@ test('an expired student can still be removed from the roster', async () => {
   const afterRemoval = await rowFor(admin, 'pete');
   assert.equal(afterRemoval, undefined);
 });
+
+test('re-enrolling after expiration creates a new record and keeps the old crossed-out row', async () => {
+  const beforeRoster = (await as(admin, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  const beforeRevenue = (await as(admin, 'GET', `/enrollments/courses/${courseId}/revenue`)).data;
+  const zedMid = beforeRoster.items.find((e) => e.student?.username === 'zed');
+  assert.ok(zedMid, 'zed should still be enrolled from earlier test');
+  assert.equal(zedMid.package, 'mid');
+  assert.equal(zedMid.amountPaid, 35);
+
+  // Expire zed's midterm enrollment and confirm access is blocked
+  const pastDate = new Date(Date.now() - 86_400_000).toISOString();
+  const exp = await as(admin, 'POST', `/enrollments/courses/${courseId}/students/${zedMid.student._id}/expire?enrollmentId=${zedMid._id}`, { expiresAt: pastDate });
+  assert.equal(exp.status, 200);
+  assert.equal(exp.data.status, 'expired');
+
+  const zed = await app.loginAs('zed', 'Learn@1234', { deviceId: 'dev-zed-0001' });
+  const denied = await as(zed, 'GET', `/announcements/courses/${courseId}`);
+  assert.equal(denied.status, 403);
+
+  // Generate and redeem a final package code for the same course
+  const codes = await as(admin, 'POST', `/enrollments/courses/${courseId}/codes`, {
+    count: 2, maxUses: 1, package: 'final', amountPaid: 50, grantsAccessDays: 30,
+  });
+  assert.equal(codes.status, 201);
+
+  const redeemed = await as(zed, 'POST', '/enrollments/redeem', { code: codes.data[0].code });
+  assert.equal(redeemed.status, 201, JSON.stringify(redeemed.data));
+  assert.notEqual(redeemed.data._id, zedMid._id, 'must create a brand-new enrollment record');
+  assert.equal(redeemed.data.package, 'final');
+  assert.equal(redeemed.data.amountPaid, 50);
+
+  // Access is restored cleanly
+  const allowed = await as(zed, 'GET', `/announcements/courses/${courseId}`);
+  assert.equal(allowed.status, 200);
+
+  // Roster keeps BOTH rows: old expired mid (35 JOD) + new active final (50 JOD)
+  const afterRoster = (await as(admin, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  assert.deepEqual(afterRoster.summary, {
+    total: beforeRoster.summary.total + 1,
+    active: beforeRoster.summary.total,
+    expired: 1,
+  });
+  const zedRows = afterRoster.items.filter((e) => e.student?.username === 'zed');
+  assert.equal(zedRows.length, 2);
+  const oldRow = zedRows.find((e) => e._id === zedMid._id);
+  const newRow = zedRows.find((e) => e._id === redeemed.data._id);
+  assert.equal(oldRow.status, 'expired');
+  assert.equal(oldRow.package, 'mid');
+  assert.equal(oldRow.amountPaid, 35);
+  assert.equal(newRow.status, 'active');
+  assert.equal(newRow.package, 'final');
+  assert.equal(newRow.amountPaid, 50);
+
+  // Course revenue keeps both payments
+  const afterRevenue = (await as(admin, 'GET', `/enrollments/courses/${courseId}/revenue`)).data;
+  assert.equal(afterRevenue.totals.collected, beforeRevenue.totals.collected + 50);
+
+  // Cannot redeem another code while already actively enrolled
+  const doubleRedeem = await as(zed, 'POST', '/enrollments/redeem', { code: codes.data[1].code });
+  assert.equal(doubleRedeem.status, 409);
+  assert.equal(doubleRedeem.data.code, 'ALREADY_ENROLLED');
+
+  // Cannot reactivate old expired mid row while the new final row is active
+  const reactivateConflict = await as(admin, 'POST', `/enrollments/courses/${courseId}/students/${zedMid.student._id}/expire?enrollmentId=${zedMid._id}`, { expiresAt: null });
+  assert.equal(reactivateConflict.status, 409);
+  assert.equal(reactivateConflict.data.code, 'ALREADY_ENROLLED');
+
+  // Editing payment on the specific final enrollment leaves the expired mid row untouched
+  const patched = await as(admin, 'PATCH', `/enrollments/courses/${courseId}/students/${zedMid.student._id}/payment?enrollmentId=${newRow._id}`, { amountPaid: 55 });
+  assert.equal(patched.status, 200);
+  const finalRoster = (await as(admin, 'GET', `/enrollments/courses/${courseId}/students`)).data;
+  const finalZedRows = finalRoster.items.filter((e) => e.student?.username === 'zed');
+  assert.equal(finalZedRows.find((e) => e._id === zedMid._id).amountPaid, 35);
+  assert.equal(finalZedRows.find((e) => e._id === newRow._id).amountPaid, 55);
+});

@@ -42,18 +42,22 @@ const assignStudent = asyncHandler(async (req, res) => {
 });
 const recordPayment = asyncHandler(async (req, res) => {
   res.json(await EnrollmentService.recordPayment(
-    req.course._id, req.params.studentId, req.body, req.user.id, clientIp(req)));
+    req.course._id, req.params.studentId, req.body, req.user.id, clientIp(req),
+    { enrollmentId: req.query.enrollmentId }));
 });
 const courseRevenue = asyncHandler(async (req, res) => {
   res.json(await EnrollmentService.courseRevenue(req.course._id));
 });
 const removeStudent = asyncHandler(async (req, res) => {
-  await EnrollmentService.removeStudent(req.course._id, req.params.studentId, req.user.id, clientIp(req));
+  await EnrollmentService.removeStudent(
+    req.course._id, req.params.studentId, req.user.id, clientIp(req),
+    { enrollmentId: req.query.enrollmentId });
   res.json({ message: 'Student removed' });
 });
 const expireAccess = asyncHandler(async (req, res) => {
   res.json(await EnrollmentService.expireStudentAccess(
-    req.course._id, req.params.studentId, req.body.expiresAt, req.user.id, clientIp(req)));
+    req.course._id, req.params.studentId, req.body.expiresAt, req.user.id, clientIp(req),
+    { enrollmentId: req.query.enrollmentId }));
 });
 
 // Progress & certificates

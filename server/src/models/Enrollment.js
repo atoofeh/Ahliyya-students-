@@ -40,7 +40,17 @@ const enrollmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-enrollmentSchema.index({ student: 1, course: 1 }, { unique: true });
+// One live (active or completed) enrollment per student/course at a time, while
+// preserving historical expired or removed enrollments as separate records.
+enrollmentSchema.index({ student: 1, course: 1, createdAt: -1 });
+enrollmentSchema.index(
+  { student: 1, course: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: { $in: ['active', 'completed'] } },
+    name: 'uniq_live_enrollment_per_student_course',
+  }
+);
 enrollmentSchema.index({ course: 1, status: 1 });
 // Drives the per-course payment summary.
 enrollmentSchema.index({ course: 1, status: 1, package: 1 });

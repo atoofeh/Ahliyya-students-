@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const ApiError = require('../../core/ApiError');
 const audit = require('../../core/audit');
 const { paginatedQuery } = require('../../core/pagination');
@@ -97,6 +98,14 @@ class EnrollmentService {
     });
   }
 
+  static async #findRosterEnrollment(courseId, studentId, enrollmentId, statuses = ['active', 'completed', 'expired']) {
+    if (enrollmentId) {
+      if (!mongoose.isValidObjectId(enrollmentId)) throw ApiError.badRequest('Invalid enrollmentId');
+      return Enrollment.findOne({ _id: enrollmentId, course: courseId, student: studentId, status: { $in: statuses } });
+    }
+    return Enrollment.findOne({ course: courseId, student: studentId, status: { $in: statuses } }).sort({ createdAt: -1 });
+  }
+
   /**
    * Change what a student is recorded as having taken and paid.
    *
@@ -105,8 +114,8 @@ class EnrollmentService {
    * new value, because "who changed this number" is the first question anyone
    * asks of a payment record.
    */
-  static async recordPayment(courseId, studentId, changes, actorId, ip) {
-    const enrollment = await Enrollment.findOne({ course: courseId, student: studentId });
+  static async recordPayment(courseId, studentId, changes, actorId, ip, { enrollmentId } = {}) {
+    const enrollment = await EnrollmentService.#findRosterEnrollment(courseId, studentId, enrollmentId);
     if (!enrollment) throw ApiError.notFound('Enrollment not found');
 
     const before = { package: enrollment.package, amountPaid: enrollment.amountPaid };
@@ -119,7 +128,7 @@ class EnrollmentService {
 
     await audit({
       user: actorId, action: 'ENROLLMENT_PAYMENT_RECORDED', targetUser: studentId, course: courseId, ip,
-      meta: { before, after: { package: enrollment.package, amountPaid: enrollment.amountPaid } },
+      meta: { enrollmentId: enrollment._id, before, after: { package: enrollment.package, amountPaid: enrollment.amountPaid } },
     });
     return enrollment;
   }
@@ -133,8 +142,18 @@ class EnrollmentService {
       throw ApiError.forbidden('Enrollment is currently closed', 'ENROLLMENT_CLOSED');
     }
 
-    const existing = await Enrollment.findOne({ student: studentId, course: course._id });
-    if (existing && ['active', 'completed'].includes(existing.status)) {
+    const now = new Date();
+    await Enrollment.updateMany(
+      { student: studentId, course: course._id, status: { $in: ['active', 'completed'] }, expiresAt: { $ne: null, $lt: now } },
+      { $set: { status: 'expired' } }
+    );
+
+    const live = await Enrollment.findOne({
+      student: studentId,
+      course: course._id,
+      status: { $in: ['active', 'completed'] },
+    });
+    if (live) {
       throw ApiError.conflict('Already enrolled in this course', 'ALREADY_ENROLLED');
     }
 
@@ -150,23 +169,15 @@ class EnrollmentService {
     // A code carries what it was sold as; a direct assignment carries what the
     // administrator typed. Either way the enrollment ends up with both, so the
     // course's figures cover every student however they got in.
+    // Re-enrolling after an expired (or removed) term always creates a fresh
+    // Enrollment document so historical terms stay visible on the roster and in
+    // the payment ledger.
     const pkg = payment.package || joinedViaCode?.package || 'full';
     const amountPaid = payment.amountPaid ?? joinedViaCode?.amountPaid ?? 0;
     const recorded = payment.package !== undefined || payment.amountPaid !== undefined;
 
     let enrollment;
-    if (existing) {
-      existing.status = 'active';
-      existing.expiresAt = expiresAt;
-      existing.joinedViaCode = joinedViaCode?._id || existing.joinedViaCode;
-      existing.enrolledBy = enrolledBy;
-      existing.package = pkg;
-      existing.amountPaid = amountPaid;
-      existing.currency = course.currency || DEFAULT_CURRENCY;
-      if (payment.paymentNote !== undefined) existing.paymentNote = payment.paymentNote;
-      if (recorded) { existing.paymentRecordedBy = enrolledBy; existing.paymentRecordedAt = new Date(); }
-      enrollment = await existing.save();
-    } else {
+    try {
       enrollment = await Enrollment.create({
         student: studentId,
         course: course._id,
@@ -179,8 +190,11 @@ class EnrollmentService {
         paymentNote: payment.paymentNote || '',
         ...(recorded && { paymentRecordedBy: enrolledBy, paymentRecordedAt: new Date() }),
       });
-      await Course.updateOne({ _id: course._id }, { $inc: { enrollmentCount: 1 } });
+    } catch (err) {
+      if (err?.code === 11000) throw ApiError.conflict('Already enrolled in this course', 'ALREADY_ENROLLED');
+      throw err;
     }
+    await Course.updateOne({ _id: course._id }, { $inc: { enrollmentCount: 1 } });
 
     if (joinedViaCode) {
       joinedViaCode.usedCount += 1;
@@ -205,26 +219,35 @@ class EnrollmentService {
     return enrollment;
   }
 
-  static async removeStudent(courseId, studentId, actorId, ip) {
-    const enrollment = await Enrollment.findOne({ course: courseId, student: studentId, status: { $in: ['active', 'completed', 'expired'] } });
+  static async removeStudent(courseId, studentId, actorId, ip, { enrollmentId } = {}) {
+    const enrollment = await EnrollmentService.#findRosterEnrollment(courseId, studentId, enrollmentId);
     if (!enrollment) throw ApiError.notFound('Active enrollment not found');
     enrollment.status = 'removed';
     await enrollment.save();
     await Course.updateOne({ _id: courseId, enrollmentCount: { $gt: 0 } }, { $inc: { enrollmentCount: -1 } });
-    await audit({ user: actorId, action: 'UNENROLLED', targetUser: studentId, course: courseId, ip });
+    await audit({ user: actorId, action: 'UNENROLLED', targetUser: studentId, course: courseId, ip, meta: { enrollmentId: enrollment._id } });
   }
 
-  static async expireStudentAccess(courseId, studentId, expiresAt, actorId, ip) {
-    const enrollment = await Enrollment.findOne({ course: courseId, student: studentId });
+  static async expireStudentAccess(courseId, studentId, expiresAt, actorId, ip, { enrollmentId } = {}) {
+    const enrollment = await EnrollmentService.#findRosterEnrollment(courseId, studentId, enrollmentId);
     if (!enrollment) throw ApiError.notFound('Enrollment not found');
     enrollment.expiresAt = expiresAt;
     if (expiresAt && expiresAt < new Date()) {
       enrollment.status = 'expired';
     } else if (enrollment.status === 'expired') {
+      const liveConflict = await Enrollment.findOne({
+        _id: { $ne: enrollment._id },
+        course: courseId,
+        student: studentId,
+        status: { $in: ['active', 'completed'] },
+      });
+      if (liveConflict) {
+        throw ApiError.conflict('Student already has an active enrollment in this course', 'ALREADY_ENROLLED');
+      }
       enrollment.status = enrollment.completedAt ? 'completed' : 'active';
     }
     await enrollment.save();
-    await audit({ user: actorId, action: 'ENROLLMENT_EXPIRED', targetUser: studentId, course: courseId, ip, meta: { expiresAt } });
+    await audit({ user: actorId, action: 'ENROLLMENT_EXPIRED', targetUser: studentId, course: courseId, ip, meta: { enrollmentId: enrollment._id, expiresAt } });
     return enrollment;
   }
 
@@ -365,7 +388,11 @@ class EnrollmentService {
   }
 
   static async toggleFavorite(studentId, courseId) {
-    const enrollment = await Enrollment.findOne({ student: studentId, course: courseId });
+    const enrollment = await Enrollment.findOne({
+      student: studentId,
+      course: courseId,
+      status: { $in: ['active', 'completed'] },
+    }).sort({ createdAt: -1 });
     if (!enrollment) throw ApiError.notFound('Enrollment not found');
     enrollment.isFavorite = !enrollment.isFavorite;
     await enrollment.save();
@@ -390,7 +417,7 @@ class EnrollmentService {
     const [totalLessons, completedLessons, enrollment, course] = await Promise.all([
       Lesson.countDocuments({ course: courseId, deletedAt: null, isPublished: true }),
       LessonProgress.countDocuments({ student: studentId, course: courseId, completed: true }),
-      Enrollment.findOne({ student: studentId, course: courseId }),
+      Enrollment.findOne({ student: studentId, course: courseId, status: { $in: ['active', 'completed'] } }).sort({ createdAt: -1 }),
       Course.findById(courseId),
     ]);
     if (!enrollment || !course) return null;
