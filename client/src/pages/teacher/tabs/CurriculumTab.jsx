@@ -15,6 +15,11 @@ import { Card, Button, Modal, Input, Select, Textarea, Toggle, Badge, EmptyState
 
 const LESSON_ICONS = { video: PlayCircle, pdf: FileText, document: FileText, quiz: HelpCircle, assignment: ClipboardList, text: AlignLeft };
 const LESSON_TYPE_KEYS = ['video', 'pdf', 'document', 'text', 'quiz', 'assignment'];
+const LESSON_TARGET_FIELD = { video: 'video', pdf: 'fileAsset', document: 'fileAsset', quiz: 'quiz', assignment: 'assignment' };
+const hasRequiredAttachment = (lesson) => {
+  const field = LESSON_TARGET_FIELD[lesson?.type];
+  return !field || !!lesson?.[field];
+};
 
 /** One lesson row, draggable within its section and into any other. */
 function LessonRow({ lesson, sectionId, onPreview, onEdit, onDelete, busy, t }) {
@@ -37,6 +42,7 @@ function LessonRow({ lesson, sectionId, onPreview, onEdit, onDelete, busy, t }) 
         <span dir="auto" className="truncate">{lesson.title}</span>
       </button>
       {!lesson.isPublished && <Badge>{t('cur.draft')}</Badge>}
+      {!hasRequiredAttachment(lesson) && <Badge color="amber">{t('cur.missingContent')}</Badge>}
       {lesson.isFree && <Badge color="green"><Unlock size={11} className="me-0.5 inline" />{t('cur.free')}</Badge>}
       {lesson.durationMinutes > 0 && (
         <span className="hidden shrink-0 text-xs text-surface-400 sm:inline">{t('catalog.minutes', { n: lesson.durationMinutes })}</span>
@@ -151,12 +157,16 @@ export default function CurriculumTab({ courseId, curriculum, reload, onOpenTab 
     return closestCenter({ ...args, droppableContainers });
   }, []);
 
-  useEffect(() => {
+  const loadResources = useCallback(() => {
     api.get(`/videos/courses/${courseId}`).then(({ data }) => setVideos(data)).catch(() => {});
     api.get(`/files/courses/${courseId}?limit=100`).then(({ data }) => setFiles(data.items)).catch(() => {});
     api.get(`/quizzes/courses/${courseId}`).then(({ data }) => setQuizzes(data)).catch(() => {});
     api.get(`/assignments/courses/${courseId}`).then(({ data }) => setAssignments(data)).catch(() => {});
   }, [courseId]);
+
+  useEffect(() => {
+    loadResources();
+  }, [loadResources]);
 
   const run = async (fn, msg) => {
     setBusy(true);
@@ -280,6 +290,7 @@ export default function CurriculumTab({ courseId, curriculum, reload, onOpenTab 
 
   const openLessonModal = async (section, lesson) => {
     editRequest.current?.abort();
+    loadResources();
     if (!lesson) {
       setForm({ type: 'video', title: '', durationMinutes: 0, isPublished: true, isFree: false });
       setLessonModal({ section });
@@ -411,7 +422,13 @@ export default function CurriculumTab({ courseId, curriculum, reload, onOpenTab 
           <Toggle label={t('cur.publishedToggle')} checked={form.isPublished !== false} onChange={(v) => setForm((f) => ({ ...f, isPublished: v }))} />
           <Toggle label={t('cur.freeToggle')} hint={t('cur.freeHint')}
             checked={form.isFree === true} onChange={(v) => setForm((f) => ({ ...f, isFree: v }))} />
-          <Button className="w-full" loading={busy} onClick={saveLesson} disabled={!form.title?.trim()}>{t('cur.saveLesson')}</Button>
+          {form.isPublished !== false && !hasRequiredAttachment(form) && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">{t('cur.missingAttachmentHint')}</p>
+          )}
+          <Button className="w-full" loading={busy} onClick={saveLesson}
+            disabled={!form.title?.trim() || (form.isPublished !== false && !hasRequiredAttachment(form))}>
+            {t('cur.saveLesson')}
+          </Button>
         </div>}
       </Modal>
     </div>

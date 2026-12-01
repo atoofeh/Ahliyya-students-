@@ -795,6 +795,8 @@ export default {
   'cur.previewHint': 'اختر الدرس لمعاينته، واستخدم القلم لتعديله.',
   'cur.staffPreview': 'معاينة للمدرّس. لا تنشر الدرس ولا تسجّل تقدّم الطلبة.',
   'cur.previewEmpty': 'لم تتم إضافة محتوى لهذا الدرس بعد',
+  'cur.missingContent': 'محتوى ناقص',
+  'cur.missingAttachmentHint': 'أرفق المحتوى المطلوب أعلاه قبل النشر، أو أوقف خيار النشر لحفظه كمسوّدة.',
   'cur.openQuizzes': 'فتح الاختبارات',
   'cur.openAssignments': 'فتح الواجبات',
   'cur.assignmentPoints': 'العلامة القصوى: {n}',

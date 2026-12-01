@@ -793,6 +793,8 @@ export default {
   'cur.previewHint': 'Select a lesson to preview it. Use the pencil to edit.',
   'cur.staffPreview': 'Staff preview. This does not publish the lesson or record student progress.',
   'cur.previewEmpty': 'No content is attached to this lesson yet',
+  'cur.missingContent': 'Missing content',
+  'cur.missingAttachmentHint': 'Attach the required resource above before publishing, or turn off Published to save as a draft.',
   'cur.openQuizzes': 'Open quizzes',
   'cur.openAssignments': 'Open assignments',
   'cur.assignmentPoints': 'Maximum points: {n}',

@@ -267,10 +267,22 @@ export default function CoursePlayer() {
     return 'available';
   };
 
+  const lessonHasBody = (l) => {
+    if (l.type === 'video') return !!l.video;
+    if (l.type === 'pdf' || l.type === 'document') return !!l.fileAsset;
+    if (l.type === 'quiz') return !!l.quiz;
+    if (l.type === 'assignment') return !!l.assignment;
+    if (l.type === 'text') return !!l.content?.trim();
+    return false;
+  };
+
   const renderLessonBody = () => {
     if (!lesson) return <Card><EmptyState title={t('player.selectLesson')} subtitle={t('player.selectLessonHint')} /></Card>;
     return (
       <div className="space-y-4">
+        {!lessonHasBody(lesson) && (
+          <Card className="p-6"><EmptyState title={t('cur.previewEmpty')} /></Card>
+        )}
         {lesson.type === 'video' && lesson.video && (
           lesson.video.status === 'ready'
             ? <VideoPlayer key={lesson.video._id} videoId={lesson.video._id} lessonId={lesson._id}

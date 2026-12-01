@@ -25,7 +25,37 @@ const withSearch = (filter, search) => {
   return { $and: [filter, { $or: ['title', 'description', 'category', 'tags'].map((field) => ({ [field]: pattern })) }] };
 };
 
+const LESSON_TARGETS = {
+  video: { field: 'video', model: Video, label: 'a video' },
+  pdf: { field: 'fileAsset', model: FileAsset, label: 'a PDF file' },
+  document: { field: 'fileAsset', model: FileAsset, label: 'a document file' },
+  quiz: { field: 'quiz', model: Quiz, label: 'a quiz' },
+  assignment: { field: 'assignment', model: Assignment, label: 'an assignment' },
+};
+
 class CourseService {
+  static async #validateLessonPayload(courseId, state) {
+    const spec = LESSON_TARGETS[state.type];
+    if (!spec) return;
+
+    const targetId = state[spec.field] || null;
+    if (state.isPublished !== false && !targetId) {
+      throw ApiError.badRequest(
+        `Attach ${spec.label} before publishing this lesson`,
+        'LESSON_MISSING_ATTACHMENT'
+      );
+    }
+
+    if (targetId) {
+      const exists = await spec.model.exists({ _id: targetId, course: courseId, deletedAt: null });
+      if (!exists) {
+        throw ApiError.badRequest(
+          'Selected resource was not found in this course',
+          'INVALID_LESSON_RESOURCE'
+        );
+      }
+    }
+  }
   // ── Courses ─────────────────────────────────────────────────────────
 
   static async createCourse(teacherId, data, ip) {
@@ -255,6 +285,7 @@ class CourseService {
   static async createLesson(courseId, data) {
     const section = await Section.findOne({ _id: data.section, course: courseId, deletedAt: null });
     if (!section) throw ApiError.badRequest('Section does not belong to this course');
+    await CourseService.#validateLessonPayload(courseId, { ...data, isPublished: data.isPublished !== false });
     const count = await Lesson.countDocuments({ section: data.section, deletedAt: null });
     const lesson = await Lesson.create({ ...data, course: courseId, order: data.order ?? count });
     await CourseService.refreshCourseAggregates(courseId);
@@ -262,14 +293,17 @@ class CourseService {
   }
 
   static async updateLesson(courseId, lessonId, data) {
-    const lesson = await Lesson.findOneAndUpdate(
-      { _id: lessonId, course: courseId, deletedAt: null },
-      { $set: data },
-      { new: true }
-    );
-    if (!lesson) throw ApiError.notFound('Lesson not found');
+    const existing = await Lesson.findOne({ _id: lessonId, course: courseId, deletedAt: null });
+    if (!existing) throw ApiError.notFound('Lesson not found');
+    if (data.section && String(data.section) !== String(existing.section)) {
+      const section = await Section.findOne({ _id: data.section, course: courseId, deletedAt: null });
+      if (!section) throw ApiError.badRequest('Section does not belong to this course');
+    }
+    await CourseService.#validateLessonPayload(courseId, { ...existing.toObject(), ...data });
+    Object.assign(existing, data);
+    await existing.save();
     await CourseService.refreshCourseAggregates(courseId);
-    return lesson;
+    return existing;
   }
 
   static async deleteLesson(courseId, lessonId) {
