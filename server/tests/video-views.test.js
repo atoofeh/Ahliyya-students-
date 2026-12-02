@@ -64,6 +64,7 @@ const viewsOf = async () => {
 test('opening the player without watching costs nothing', async () => {
   const first = await token(sam);
   assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.expiresInSeconds, 1800, 'stream tokens last 30 minutes so players do not rebuffer every 4 minutes');
   assert.equal(first.data.viewsUsed, 0);
   assert.equal(first.data.viewsRemaining, 4, 'four whole watches to start with');
 

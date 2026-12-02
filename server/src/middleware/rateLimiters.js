@@ -19,6 +19,13 @@ const build = (windowMs, max, message, options = {}) =>
 // general limiter so a long upload cannot starve normal app traffic.
 const CHUNK_UPLOAD_PATH = /^\/api\/v1\/videos\/uploads\/[^/]+\/chunks(\?|$)/;
 
+// Video playback sends HTTP 206 byte-range bursts while buffering and seeking
+// (especially on WebKit/AVPlayer and Electron desktop), and already authenticates
+// every request with a signed session-bound stream token. Keeping it out of the
+// general bucket prevents playback range bursts from triggering 429 stalls or
+// starving course/lesson API calls.
+const VIDEO_STREAM_PATH = /^\/api\/v1\/videos\/[^/]+\/stream(\?|$)/;
+
 // Per-account buckets key on the submitted username (falls back to the IP when absent).
 const accountKey = (req) => `u:${String(req.body?.username || req.ip || '').toLowerCase()}`;
 const ACCOUNT_KEY = { keyGenerator: accountKey };
@@ -41,9 +48,12 @@ module.exports = {
   quizWriteLimiter: build(60 * 1000, 120, 'Too many quiz saves. Slow down.'),
   uploadLimiter: build(60 * 1000, 120, 'Upload rate exceeded. Slow down.'),
   chunkLimiter: build(60 * 1000, 900, 'Upload rate exceeded. Slow down.'),
+  streamLimiter: build(60 * 1000, 3000, 'Too many video stream requests. Slow down.', {
+    keyGenerator: (req) => `s:${String(req.ip || '')}:${String(req.params?.videoId || '')}`,
+  }),
   searchLimiter: build(60 * 1000, 60, 'Too many searches. Slow down.'),
   generalLimiter: build(60 * 1000, 300, 'Too many requests. Please slow down.', {
-    skip: (req) => CHUNK_UPLOAD_PATH.test(req.originalUrl),
+    skip: (req) => CHUNK_UPLOAD_PATH.test(req.originalUrl) || VIDEO_STREAM_PATH.test(req.originalUrl),
   }),
   antiCheatLimiter: build(60 * 1000, 240, 'Event rate exceeded.'),
   // Asking a question notifies every teacher on the course, so it is a spam

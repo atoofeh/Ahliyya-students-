@@ -5,7 +5,7 @@ const authorize = require('../../middleware/authorize');
 const { requireCourseOwnership } = require('../../middleware/courseAccess');
 const { validate, objectId } = require('../../middleware/validate');
 const { chunkUpload } = require('../../middleware/uploads');
-const { chunkLimiter } = require('../../middleware/rateLimiters');
+const { chunkLimiter, streamLimiter } = require('../../middleware/rateLimiters');
 const c = require('./videos.controller');
 
 const initSchema = z.object({
@@ -27,7 +27,7 @@ const progressSchema = z.object({
  * Token = HMAC(resource + user + session + expiry), verified server-side,
  * and the bound session must still be active.
  */
-router.get('/:videoId/stream', c.stream);
+router.get('/:videoId/stream', streamLimiter, c.stream);
 
 router.use(authenticate);
 

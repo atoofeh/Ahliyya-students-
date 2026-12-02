@@ -82,3 +82,24 @@ test('question bucket: 20 questions per account, and one student cannot spend an
   const other = await ask(beta, 1);
   assert.equal(other.status, 201, 'a classmate on the same network must still be able to ask');
 });
+
+test('video range streaming bursts are excluded from the general 300/min API bucket', async () => {
+  const s = await app.loginAs('beta', 'Learn@1234', { deviceId: 'dev-beta-quiz' });
+  const ip = '10.8.8.8';
+  const vid = '000000000000000000000001';
+  // Fire 320 stream requests in batches from one IP (above generalLimiter's 300/min cap)
+  for (let offset = 0; offset < 320; offset += 40) {
+    const batch = await Promise.all(
+      Array.from({ length: 40 }, () => api('GET', `/videos/${vid}/stream?token=badtoken`, {
+        headers: { 'X-Forwarded-For': ip },
+      }))
+    );
+    assert.ok(batch.every((r) => r.status === 401), 'stream requests must hit token validation, not 429 RATE_LIMITED');
+  }
+
+  // General API routes from the same IP must remain completely unthrottled
+  const catalog = await api('GET', '/courses/catalog', {
+    token: s.token, deviceId: 'dev-beta-quiz', headers: { 'X-Forwarded-For': ip },
+  });
+  assert.equal(catalog.status, 200, 'stream range bursts must not starve normal course API calls');
+});

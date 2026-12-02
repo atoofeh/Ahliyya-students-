@@ -28,6 +28,9 @@ const LessonProgress = require('../../models/LessonProgress');
 const FileAsset = require('../../models/FileAsset');
 
 const CHUNK_DIR = (uploadId) => path.join(STORAGE.tmp, `upload-${uploadId}`);
+// 30 minutes keeps mid-lecture source swaps (and 1-3 MB moov re-fetches) rare,
+// while stream() still checks session.isActive on every Range request.
+const STREAM_TOKEN_TTL_SECONDS = 1800;
 
 /** Detect ffmpeg/ffprobe once at startup; processing degrades gracefully. */
 let ffmpegAvailable = null;
@@ -366,10 +369,13 @@ class VideoService {
       }
     }
 
-    const token = signStreamToken({ resourceId: String(videoId), userId: String(user.id), sessionId: String(sessionId), ttlSeconds: 300 });
+    const token = signStreamToken({
+      resourceId: String(videoId), userId: String(user.id), sessionId: String(sessionId),
+      ttlSeconds: STREAM_TOKEN_TTL_SECONDS,
+    });
     return {
       token,
-      expiresInSeconds: 300,
+      expiresInSeconds: STREAM_TOKEN_TTL_SECONDS,
       // The player shows this so a limit is never a surprise at view four.
       ...(views && { viewsUsed: views.used, viewsRemaining: views.remaining, viewLimit: views.limit }),
     };
